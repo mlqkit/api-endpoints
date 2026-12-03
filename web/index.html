@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>API Endpoints</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
+    font: 12px/1.5 var(--openidea-font-ui, system-ui, -apple-system, "Segoe UI", sans-serif);
+    color: var(--openidea-fg);
+    background: var(--openidea-bg);
+  }
+
+  .toolbar {
+    display: flex; flex-direction: column; gap: 7px;
+    padding: 8px 8px 7px;
+    border-bottom: 1px solid var(--openidea-border);
+    flex: none;
+  }
+  .search input {
+    width: 100%; padding: 5px 8px; font: inherit; color: inherit;
+    background: var(--openidea-bg-input);
+    border: 1px solid var(--openidea-border); border-radius: 4px;
+  }
+  .search input::placeholder { color: var(--openidea-fg-muted); }
+  .search input:focus {
+    outline: none;
+    border-color: var(--openidea-focus-ring);
+    box-shadow: 0 0 0 1px var(--openidea-focus-ring);
+  }
+  .chips { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+  .chip {
+    padding: 1px 8px; border-radius: 9px; cursor: pointer; font: inherit;
+    font-size: 11px; color: var(--openidea-fg-muted);
+    background: transparent; border: 1px solid var(--openidea-border);
+  }
+  .chip:hover { background: var(--openidea-bg-hover); }
+  .chip[aria-pressed="true"] {
+    color: var(--openidea-fg-strong);
+    background: var(--openidea-bg-selected);
+    border-color: var(--openidea-accent);
+  }
+  .count { margin-left: auto; color: var(--openidea-fg-muted); white-space: nowrap; font-size: 11px; }
+
+  .tree { flex: 1; overflow: auto; padding: 3px 0 14px; }
+  details.group { border: 0; }
+  details.group > summary {
+    display: flex; align-items: center; gap: 6px;
+    padding: 3px 8px; cursor: pointer; user-select: none;
+    color: var(--openidea-fg-muted); border-radius: 4px;
+  }
+  details.group > summary::-webkit-details-marker { display: none; }
+  details.group > summary:hover { background: var(--openidea-bg-hover); }
+  .twist {
+    display: inline-block; width: 9px; font-size: 9px; opacity: .65;
+    transition: transform .1s ease;
+  }
+  details[open] > summary > .twist { transform: rotate(90deg); }
+  .name { color: var(--openidea-fg-strong); font-weight: 600; }
+  .theading { color: var(--openidea-fg); font-weight: 500; }
+  .badge {
+    margin-left: 2px; padding: 0 6px; border-radius: 8px; font-size: 10px;
+    color: var(--openidea-fg-muted); background: var(--openidea-bg-elevated);
+  }
+
+  .row {
+    display: flex; align-items: baseline; gap: 8px;
+    padding: 2px 8px 2px 30px; cursor: pointer; border-radius: 4px;
+  }
+  .row:hover { background: var(--openidea-bg-hover); }
+  .row.sel { background: var(--openidea-bg-selected); }
+  .m {
+    flex: none; width: 46px; text-align: right;
+    font: 700 10px/1.5 var(--openidea-font-mono, ui-monospace, monospace);
+    letter-spacing: .02em;
+  }
+  .m-GET { color: var(--openidea-success, #3fb950); }
+  .m-POST { color: var(--openidea-info, #4a9eff); }
+  .m-PUT { color: var(--openidea-warning, #d29922); }
+  .m-DELETE { color: var(--openidea-danger, #f85149); }
+  .m-PATCH { color: #a371f7; }
+  .m-ANY { color: var(--openidea-fg-muted); }
+  .p {
+    font-family: var(--openidea-font-mono, ui-monospace, monospace);
+    word-break: break-all; min-width: 0;
+  }
+  .h { color: var(--openidea-fg-muted); font-size: 11px; white-space: nowrap; }
+  mark {
+    color: inherit; border-radius: 2px;
+    background: color-mix(in srgb, var(--openidea-accent) 34%, transparent);
+  }
+
+  .empty { padding: 34px 18px; text-align: center; color: var(--openidea-fg-muted); line-height: 1.9; }
+  .empty code {
+    font-family: var(--openidea-font-mono, ui-monospace, monospace);
+    color: var(--openidea-fg);
+  }
+  .status {
+    flex: none; display: flex; gap: 10px; padding: 3px 8px;
+    border-top: 1px solid var(--openidea-border);
+    color: var(--openidea-fg-muted); font-size: 11px;
+  }
+  .status .warn { color: var(--openidea-warning, #d29922); }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="search">
+      <input id="q" type="search" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="chips">
+      <button class="chip" data-frame="all" aria-pressed="true"></button>
+      <button class="chip" data-frame="Spring" aria-pressed="false">Spring</button>
+      <button class="chip" data-frame="Feign" aria-pressed="false">Feign</button>
+      <button class="chip" data-frame="JAX-RS" aria-pressed="false">JAX-RS</button>
+      <button class="chip" id="only" aria-pressed="false" style="display:none"></button>
+      <span class="count" id="count"></span>
+    </div>
+  </div>
+
+  <div class="tree" id="tree"></div>
+  <div class="status"><span id="status"></span></div>
+
+<script>
+"use strict";
+
+const STRINGS = {
+  zh: {
+    placeholder: "过滤：路径 / 类名 / 方法名，例如 /users/{id}",
+    all: "全部",
+    onlyModule: "本模块",
+    endpoints: "{n} 个接口",
+    shown: "显示 {a} / {b}",
+    scanning: "正在扫描项目…",
+    empty: '没有匹配的接口。<br>支持 <code>@RestController</code>、<code>@FeignClient</code>、JAX-RS 的 <code>@Path</code>。',
+    status: "{e} 个接口 · {m} 个模块 · 扫描 {f} 个文件",
+    truncated: " · 结果已截断",
+    failed: "扫描失败",
+  },
+  en: {
+    placeholder: "Filter: path / class / method, e.g. /users/{id}",
+    all: "All",
+    onlyModule: "This module",
+    endpoints: "{n} endpoints",
+    shown: "showing {a} / {b}",
+    scanning: "Scanning the project…",
+    empty: 'No matching endpoints.<br>Supports <code>@RestController</code>, <code>@FeignClient</code> and JAX-RS <code>@Path</code>.',
+    status: "{e} endpoints · {m} modules · {f} files scanned",
+    truncated: " · results truncated",
+    failed: "Scan failed",
+  },
+};
+
+function pickLocale(tag) {
+  return String(tag || navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+
+let S = STRINGS[pickLocale()];
+
+const state = {
+  rows: [],
+  stats: null,
+  current: null,
+  query: "",
+  frame: "all",
+  onlyModule: false,
+  loaded: false,
+  selected: 0,
+  collapsed: new Set(),
+  opened: new Set(),
+  touched: false,
+};
+
+const tree = document.getElementById("tree");
+const input = document.getElementById("q");
+const countEl = document.getElementById("count");
+const statusEl = document.getElementById("status");
+const onlyChip = document.getElementById("only");
+const allChip = document.querySelector('.chip[data-frame="all"]');
+
+function fmt(text, values) {
+  return text.replace(/\{(\w+)\}/g, (_, key) => (values[key] ?? ""));
+}
+
+function applyLabels() {
+  document.documentElement.lang = S === STRINGS.zh ? "zh-CN" : "en";
+  input.placeholder = S.placeholder;
+  allChip.textContent = S.all;
+  onlyChip.textContent = S.onlyModule;
+  onlyChip.style.display = state.current ? "" : "none";
+}
+
+function send(message) {
+  try {
+    if (window.openidea && window.openidea.postMessage) {
+      window.openidea.postMessage(JSON.stringify(message));
+    }
+  } catch (_) { /* the frame is going away */ }
+}
+
+function esc(text) {
+  return String(text).replace(/[&<>"]/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function tokens() {
+  const q = state.query.trim().toLowerCase();
+  return q ? q.split(/\s+/).filter(Boolean) : [];
+}
+
+function highlight(text, terms) {
+  if (!terms.length) return esc(text);
+  const lower = String(text).toLowerCase();
+  const ranges = [];
+  for (const term of terms) {
+    let at = lower.indexOf(term);
+    while (at >= 0) {
+      ranges.push([at, at + term.length]);
+      at = lower.indexOf(term, at + term.length);
+    }
+  }
+  if (!ranges.length) return esc(text);
+  ranges.sort((a, b) => a[0] - b[0]);
+  let out = "", pos = 0;
+  for (const [from, to] of ranges) {
+    if (from < pos) continue;
+    out += esc(text.slice(pos, from)) + "<mark>" + esc(text.slice(from, to)) + "</mark>";
+    pos = to;
+  }
+  return out + esc(text.slice(pos));
+}
+
+function filtered() {
+  const terms = tokens();
+  return state.rows.filter(row => {
+    if (state.frame !== "all" && row.w !== state.frame) return false;
+    if (state.onlyModule && state.current && row.k !== state.current) return false;
+    if (!terms.length) return true;
+    const hay = row.hay;
+    return terms.every(term => hay.includes(term));
+  });
+}
+
+function group(rows) {
+  const modules = new Map();
+  for (const row of rows) {
+    let classes = modules.get(row.k);
+    if (!classes) modules.set(row.k, classes = new Map());
+    let list = classes.get(row.c);
+    if (!list) classes.set(row.c, list = []);
+    list.push(row);
+  }
+  return modules;
+}
+
+function isOpen(kind, key, searching) {
+  if (searching) return true;
+  const id = kind + ":" + key;
+  if (state.opened.has(id)) return true;
+  if (state.collapsed.has(id)) return false;
+  return !state.touched && state.rows.length <= 140;
+}
+
+function render() {
+  const rows = filtered();
+  const terms = tokens();
+  const searching = terms.length > 0;
+  const index = new Map();
+  rows.forEach((row, i) => index.set(row, i));
+
+  countEl.textContent = state.stats
+    ? (searching && rows.length !== state.rows.length
+        ? fmt(S.shown, { a: rows.length, b: state.rows.length })
+        : fmt(S.endpoints, { n: rows.length }))
+    : "";
+
+  if (!rows.length) {
+    tree.innerHTML = state.loaded
+      ? '<div class="empty">' + S.empty + "</div>"
+      : '<div class="empty">' + esc(S.scanning) + "</div>";
+    updateStatus();
+    return;
+  }
+
+  let html = "";
+  for (const [module, classes] of group(rows)) {
+    let moduleCount = 0;
+    for (const list of classes.values()) moduleCount += list.length;
+    html += '<details class="group"' + (isOpen("m", module, searching) ? " open" : "") +
+            ' data-kind="m" data-key="' + esc(module) + '">';
+    html += '<summary><span class="twist">▶</span><span class="name">' + esc(module) +
+            '</span><span class="badge">' + moduleCount + "</span></summary>";
+
+    for (const [cls, list] of classes) {
+      const key = module + "/" + cls;
+      html += '<details class="group"' + (isOpen("c", key, searching) ? " open" : "") +
+              ' data-kind="c" data-key="' + esc(key) + '">';
+      html += '<summary style="padding-left:24px"><span class="twist">▶</span>' +
+              '<span class="theading">' + highlight(cls, terms) + "</span>" +
+              '<span class="badge">' + list.length + "</span></summary>";
+
+      for (const row of list) {
+        const i = index.get(row);
+        html += '<div class="row' + (i === state.selected ? " sel" : "") + '" data-i="' + i +
+                '" title="' + esc(row.f) + ":" + (row.l + 1) + '">' +
+                '<span class="m m-' + esc(row.m) + '">' + esc(row.m) + "</span>" +
+                '<span class="p">' + highlight(row.p, terms) + "</span>" +
+                '<span class="h">' + highlight(row.h, terms) + "</span>" +
+                "</div>";
+      }
+      html += "</details>";
+    }
+    html += "</details>";
+  }
+
+  tree.innerHTML = html;
+  if (state.selected >= rows.length) state.selected = 0;
+  const selected = tree.querySelector(".row.sel");
+  if (selected) selected.scrollIntoView({ block: "nearest" });
+  updateStatus(rows.length);
+}
+
+function updateStatus(shown) {
+  const stats = state.stats;
+  if (!stats) { statusEl.textContent = S.scanning; return; }
+  const parts = [fmt(S.status, { e: stats.endpoints, m: stats.modules, f: stats.files })];
+  if (typeof shown === "number" && shown !== stats.endpoints) {
+    parts.unshift(fmt(S.shown, { a: shown, b: stats.endpoints }));
+  }
+  statusEl.innerHTML = esc(parts.join(" · ")) +
+    (stats.truncated ? '<span class="warn">' + esc(S.truncated) + "</span>" : "");
+}
+
+function openAt(i) {
+  const row = filtered()[i];
+  if (!row) return;
+  send({ op: "open", path: row.f, line: row.l, column: row.o });
+}
+
+function moveSelection(delta) {
+  const rows = filtered();
+  if (!rows.length) return;
+  state.selected = Math.max(0, Math.min(rows.length - 1, state.selected + delta));
+  const selected = tree.querySelector(".row.sel");
+  if (selected) selected.classList.remove("sel");
+  const next = tree.querySelector('.row[data-i="' + state.selected + '"]');
+  if (next) { next.classList.add("sel"); next.scrollIntoView({ block: "nearest" }); }
+}
+
+tree.addEventListener("click", event => {
+  const row = event.target.closest(".row");
+  if (!row) return;
+  state.selected = Number(row.dataset.i) || 0;
+  openAt(state.selected);
+});
+
+tree.addEventListener("toggle", event => {
+  const details = event.target;
+  if (!details.dataset || !details.dataset.key) return;
+  const id = details.dataset.kind + ":" + details.dataset.key;
+  state.touched = true;
+  if (details.open) { state.opened.add(id); state.collapsed.delete(id); }
+  else { state.collapsed.add(id); state.opened.delete(id); }
+}, true);
+
+let typing = 0;
+input.addEventListener("input", () => {
+  state.query = input.value;
+  state.selected = 0;
+  clearTimeout(typing);
+  typing = setTimeout(render, 70);
+});
+
+input.addEventListener("keydown", event => {
+  if (event.key === "ArrowDown") { event.preventDefault(); moveSelection(1); }
+  else if (event.key === "ArrowUp") { event.preventDefault(); moveSelection(-1); }
+  else if (event.key === "Enter") { event.preventDefault(); openAt(state.selected); }
+  else if (event.key === "Escape") {
+    event.preventDefault();
+    input.value = ""; state.query = ""; state.selected = 0; render();
+  }
+});
+
+for (const chip of document.querySelectorAll(".chip[data-frame]")) {
+  chip.addEventListener("click", () => {
+    state.frame = chip.dataset.frame;
+    state.selected = 0;
+    for (const other of document.querySelectorAll(".chip[data-frame]")) {
+      other.setAttribute("aria-pressed", String(other === chip));
+    }
+    render();
+  });
+}
+
+onlyChip.addEventListener("click", () => {
+  state.onlyModule = !state.onlyModule;
+  onlyChip.setAttribute("aria-pressed", String(state.onlyModule));
+  state.selected = 0;
+  render();
+});
+
+if (window.openidea && window.openidea.onMessage) {
+  let staleTimer = 0;
+  window.openidea.onMessage(text => {
+    let message;
+    try { message = JSON.parse(text); } catch (_) { return; }
+    if (message.type === "data") {
+      const locale = pickLocale(message.locale);
+      if (locale !== (S === STRINGS.zh ? "zh" : "en")) { S = STRINGS[locale]; applyLabels(); }
+      state.current = message.current || null;
+      if (!state.current) {
+        state.onlyModule = false;
+        onlyChip.setAttribute("aria-pressed", "false");
+      }
+      applyLabels();
+      state.rows = (Array.isArray(message.rows) ? message.rows : []).map(row => ({
+        ...row,
+        hay: (row.m + " " + row.p + " " + row.c + " " + row.h + " " + row.k + " " + (row.s || "")).toLowerCase(),
+      }));
+      state.stats = message.stats || null;
+      state.loaded = true;
+      state.selected = 0;
+      render();
+    } else if (message.type === "focus") {
+      input.focus();
+      input.select();
+    } else if (message.type === "stale") {
+      clearTimeout(staleTimer);
+      staleTimer = setTimeout(() => send({ op: "refresh" }), 700);
+    } else if (message.type === "error") {
+      state.loaded = true;
+      state.stats = null;
+      tree.innerHTML = '<div class="empty">' + esc(message.message || S.failed) + "</div>";
+      statusEl.textContent = S.failed;
+    }
+  });
+}
+
+applyLabels();
+let attempts = 0;
+const hello = setInterval(() => {
+  if (state.loaded || attempts++ >= 20) { clearInterval(hello); return; }
+  send({ op: "hello" });
+}, 300);
+send({ op: "hello" });
+
+render();
+input.focus();
+</script>
+</body>
+</html>
