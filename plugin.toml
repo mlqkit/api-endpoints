@@ -1,7 +1,7 @@
 id = "mlqk.api-endpoints"
 name = "API Endpoints"
-version = "0.1.1"
-description = "Ctrl+Alt+Q 输入接口路径直接跳到源码；工具窗口按「模块 › 控制器」浏览与过滤。识别 Spring MVC、JAX-RS、Feign，接口同时进入随处搜索、.http 补全和 HTTP 客户端。只读项目源码，不联网、不执行程序。"
+version = "0.1.2"
+description = "API 搜索：Ctrl+Alt+Q 输入接口路径、类名或方法名，直接跳到源码；工具窗口按「模块 › 控制器」浏览与过滤。识别 Spring MVC、JAX-RS、Feign，接口同时进入随处搜索、.http 补全和 HTTP 客户端。只读项目源码，不联网、不执行程序。"
 authors = ["码力全开工作室 <mlqkit@163.com>"]
 homepage = "https://github.com/mlqkit/api-endpoints"
 license = "Apache-2.0"
@@ -11,11 +11,11 @@ wasm = "dist/plugin.wasm"
 icon = "icons/endpoints.svg"
 activation = ["on-view:endpoints", "on-event:files-changed"]
 
-change-notes = """0.1.1 — 修复 Feign 路由与常量缓存
-· Feign 的 value/name 只作为服务名，不再误当作路径前缀；仅 path 参与拼接
-· 常量文件变化时，引用它的接口缓存一并失效，保存后立即显示新路径
-· 补充上述两种场景的回归测试；其余行为与 0.1.0 相同
-· 仅需 project.read + editor.read，可选 events；不联网、不写文件"""
+change-notes = """0.1.2 — 弹窗交互与图标
+· 新的蓝色放大镜 + API 图标
+· 快速搜索弹窗：点击 IDE 主界面时自动关闭，Esc 关闭不变
+· 插件描述首行改为「API 搜索：…」，说明用途更直接
+· 其余行为与 0.1.1 相同；不联网、不写文件"""
 
 # project.read：用 IDE 的 Find in Files 找出带映射注解的源码，再逐个读取解析。
 # editor.read：只读取当前编辑器所在文件的路径，用于「只看当前模块」过滤。
