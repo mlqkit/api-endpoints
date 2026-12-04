@@ -584,7 +584,9 @@ impl Parser<'_> {
                     }
                 }
                 "FeignClient" => {
-                    let path = ann.paths(&self.consts, &mut *self.resolve);
+                    // `value`/`name` and a positional argument are aliases for
+                    // the service name, not a route prefix; only `path` is one.
+                    let path = feign_path(ann, &self.consts, &mut *self.resolve);
                     if !path.is_empty() {
                         prefix = path;
                     }
@@ -691,6 +693,24 @@ impl Parser<'_> {
             }
         }
     }
+}
+
+/// The route prefix of `@FeignClient(path = "…")`. Feign's `value` and `name`
+/// are aliases for the service name, and a positional argument is `value`, so
+/// neither supplies a prefix.
+fn feign_path(
+    ann: &Ann,
+    consts: &HashMap<String, String>,
+    resolve: &mut dyn FnMut(&str, &str) -> Option<String>,
+) -> Vec<String> {
+    let Some(args) = &ann.args else { return Vec::new() };
+    let mut out = Vec::new();
+    for (key, tokens) in split_attrs(args) {
+        if key.as_deref() == Some("path") {
+            out.extend(path_values(&tokens, consts, resolve));
+        }
+    }
+    out
 }
 
 fn feign_service(
@@ -919,6 +939,46 @@ public interface UserClient {
         assert_eq!(got[0].frame, Frame::Feign);
         assert_eq!(got[0].service.as_deref(), Some("user-service"));
         assert_eq!(got[0].handler, "get");
+    }
+
+    #[test]
+    fn feign_service_name_is_not_a_path_prefix() {
+        let positional = r#"
+@FeignClient("inventory")
+public interface InventoryClient {
+    @GetMapping("/items")
+    String items();
+}
+"#;
+        let got = detailed(positional);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].path, "/items");
+        assert_eq!(got[0].service.as_deref(), Some("inventory"));
+
+        let aliased = r#"
+@FeignClient(value = "inventory", path = "/v1")
+public interface InventoryClient {
+    @GetMapping("/items")
+    String items();
+}
+"#;
+        let got = detailed(aliased);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].path, "/v1/items");
+        assert_eq!(got[0].service.as_deref(), Some("inventory"));
+
+        // `name` is the control that already worked; `value` must behave the
+        // same way, not add a second prefix.
+        let named = r#"
+@FeignClient(name = "inventory", path = "/v1")
+public interface InventoryClient {
+    @GetMapping("/items")
+    String items();
+}
+"#;
+        let got = detailed(named);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].path, "/v1/items");
     }
 
     #[test]

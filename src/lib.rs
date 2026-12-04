@@ -39,6 +39,39 @@ pub struct ApiEndpoints {
 struct ProjectCache {
     /// Routes per source file, kept until that file changes.
     parsed: HashMap<String, Vec<scanner::Route>>,
+    /// For each parsed file, the other files whose constants its routes were
+    /// built from. Changing one of those invalidates the parse too.
+    deps: HashMap<String, HashSet<String>>,
+}
+
+impl ProjectCache {
+    /// Drops the changed files and every parse that read a constant from one
+    /// of them. Paths are compared with `\` and `/` normalized, because the
+    /// event and the project APIs do not promise the same separator.
+    fn invalidate(&mut self, changed: &[&str]) {
+        let changed: HashSet<String> = changed
+            .iter()
+            .map(|path| path.replace('\\', "/"))
+            .collect();
+        let mut stale: HashSet<String> = self
+            .parsed
+            .keys()
+            .filter(|path| changed.contains(&path.replace('\\', "/")))
+            .cloned()
+            .collect();
+        for (path, deps) in &self.deps {
+            if deps
+                .iter()
+                .any(|dep| changed.contains(&dep.replace('\\', "/")))
+            {
+                stale.insert(path.clone());
+            }
+        }
+        for path in stale {
+            self.parsed.remove(&path);
+            self.deps.remove(&path);
+        }
+    }
 }
 
 struct Scan {
@@ -105,6 +138,7 @@ impl ApiEndpoints {
 
         let entry = self.cache.entry(root.clone()).or_default();
         entry.parsed.retain(|path, _| wanted.contains(path.as_str()));
+        entry.deps.retain(|path, _| wanted.contains(path.as_str()));
 
         // Only files without a cached parse are read. A save therefore costs a
         // search plus one file, not the whole project.
@@ -114,9 +148,16 @@ impl ApiEndpoints {
                 continue;
             }
             let Ok(text) = project.read_file(file) else { continue };
-            let routes =
-                scanner::parse_file_with(&text, &mut |class, name| lookup.get(class, name));
+            let mut deps = HashSet::new();
+            let routes = scanner::parse_file_with(&text, &mut |class, name| {
+                lookup.get(class, name, &mut deps)
+            });
             entry.parsed.insert(file.clone(), routes);
+            if deps.is_empty() {
+                entry.deps.remove(file);
+            } else {
+                entry.deps.insert(file.clone(), deps);
+            }
         }
 
         let mut rows = Vec::new();
@@ -234,12 +275,13 @@ impl Plugin for ApiEndpoints {
         for event in events {
             match event {
                 Event::FilesChanged(changed) => {
-                    let touched: Vec<&String> = changed
+                    let touched: Vec<&str> = changed
                         .created
                         .iter()
                         .chain(&changed.modified)
                         .chain(&changed.removed)
                         .filter(|path| is_source(path))
+                        .map(|path| path.as_str())
                         .collect();
                     if touched.is_empty() {
                         continue;
@@ -253,9 +295,7 @@ impl Plugin for ApiEndpoints {
                                     continue;
                                 }
                                 matched = true;
-                                for path in &touched {
-                                    cache.parsed.remove(*path);
-                                }
+                                cache.invalidate(&touched);
                             }
                             // An unfamiliar root shape: drop everything rather
                             // than serve routes parsed from a changed file.
@@ -404,8 +444,15 @@ fn module_dirs(project: &Project, root: &str) -> Result<Vec<String>, Error> {
 /// by name, read it once per scan, and reuse its `String NAME = "…"` values.
 struct ConstantLookup<'a> {
     project: &'a Project,
-    cache: HashMap<String, HashMap<String, String>>,
+    cache: HashMap<String, ClassConstants>,
     budget: usize,
+}
+
+/// The constants of one class, and the files they were read from so a change
+/// to any of them can invalidate the parses that used them.
+struct ClassConstants {
+    values: HashMap<String, String>,
+    files: Vec<String>,
 }
 
 impl<'a> ConstantLookup<'a> {
@@ -417,7 +464,7 @@ impl<'a> ConstantLookup<'a> {
         }
     }
 
-    fn get(&mut self, class: &str, name: &str) -> Option<String> {
+    fn get(&mut self, class: &str, name: &str, touched: &mut HashSet<String>) -> Option<String> {
         if class.is_empty() {
             return None;
         }
@@ -426,19 +473,25 @@ impl<'a> ConstantLookup<'a> {
                 return None;
             }
             self.budget -= 1;
-            let mut constants = HashMap::new();
+            let mut values = HashMap::new();
+            let mut files = Vec::new();
             for extension in ["java", "kt"] {
                 let glob = format!("**/{class}.{extension}");
-                let Ok(files) = self.project.find_files(&glob, 5) else { continue };
-                for file in files {
+                let Ok(found) = self.project.find_files(&glob, 5) else { continue };
+                for file in found {
+                    files.push(file.clone());
                     if let Ok(text) = self.project.read_file(&file) {
-                        constants.extend(scanner::constants_in(&text));
+                        values.extend(scanner::constants_in(&text));
                     }
                 }
             }
-            self.cache.insert(class.to_string(), constants);
+            self.cache.insert(class.to_string(), ClassConstants { values, files });
         }
-        self.cache.get(class).and_then(|map| map.get(name)).cloned()
+        let entry = self.cache.get(class)?;
+        // Record the source files even when the name is absent: adding the
+        // constant later changes this class's file and must refresh the parse.
+        touched.extend(entry.files.iter().cloned());
+        entry.values.get(name).cloned()
     }
 }
 
@@ -508,7 +561,46 @@ register_plugin!(ApiEndpoints, views, endpoints);
 
 #[cfg(test)]
 mod tests {
-    use super::{is_generated, is_source, module_of};
+    use super::{is_generated, is_source, module_of, ApiEndpoints, Plugin, ProjectCache};
+    use openidea_plugin::endpoints::EndpointsProvider;
+    use openidea_plugin::mock::MockHost;
+    use openidea_plugin::{
+        Event, FilesChanged, Location, Range, TextMatch, TextQuery, TextSearch,
+    };
+    use std::collections::HashSet;
+
+    /// A mock IDE whose text search finds exactly `files`, as absolute paths
+    /// under the default `/project` root.
+    fn host_with(files: &[(&str, &str)]) -> MockHost {
+        let host = MockHost::install();
+        let mut paths = Vec::new();
+        for (path, text) in files {
+            host.add_file(path, text);
+            paths.push(format!("/project/{path}"));
+        }
+        host.on_search(move |_: &TextQuery, _: u32| {
+            Ok(TextSearch {
+                matches: paths
+                    .iter()
+                    .map(|path| TextMatch {
+                        location: Location { path: path.clone(), range: Range::default() },
+                        line: String::new(),
+                    })
+                    .collect(),
+                limit_hit: false,
+            })
+        });
+        host
+    }
+
+    fn endpoint_paths(plugin: &mut ApiEndpoints, host: &MockHost) -> Vec<String> {
+        plugin
+            .endpoints(&host.invocation())
+            .unwrap()
+            .into_iter()
+            .map(|endpoint| endpoint.path)
+            .collect()
+    }
 
     #[test]
     fn module_is_the_nearest_build_root() {
@@ -537,6 +629,93 @@ mod tests {
             r"E:\work\.projects\p\src\A.java",
             r"E:\work\.projects\p"
         ));
+    }
+
+    #[test]
+    fn changing_a_constant_file_invalidates_dependent_parses() {
+        let mut cache = ProjectCache::default();
+        cache.parsed.insert("E:/p/C.java".into(), Vec::new());
+        cache.parsed.insert("E:/p/ApiPaths.java".into(), Vec::new());
+        cache.parsed.insert("E:/p/Other.java".into(), Vec::new());
+        // The event and the project APIs may disagree on separators.
+        cache.deps.insert(
+            "E:/p/C.java".into(),
+            HashSet::from([r"E:\p\ApiPaths.java".to_string()]),
+        );
+
+        cache.invalidate(&["E:/p/ApiPaths.java"]);
+
+        assert!(!cache.parsed.contains_key("E:/p/C.java"));
+        assert!(!cache.parsed.contains_key("E:/p/ApiPaths.java"));
+        assert!(cache.parsed.contains_key("E:/p/Other.java"));
+        assert!(cache.deps.is_empty());
+    }
+
+    #[test]
+    fn unrelated_changes_keep_cached_parses() {
+        let mut cache = ProjectCache::default();
+        cache.parsed.insert("E:/p/C.java".into(), Vec::new());
+        cache.deps.insert(
+            "E:/p/C.java".into(),
+            HashSet::from(["E:/p/ApiPaths.java".to_string()]),
+        );
+
+        cache.invalidate(&["E:/p/Other.java"]);
+
+        assert!(cache.parsed.contains_key("E:/p/C.java"));
+        assert!(cache.deps.contains_key("E:/p/C.java"));
+    }
+
+    #[test]
+    fn endpoints_use_feign_path_but_not_the_service_name() {
+        let host = host_with(&[(
+            "src/InventoryClient.java",
+            r#"
+@FeignClient(value = "inventory", path = "/v1")
+interface InventoryClient {
+    @GetMapping("/items")
+    String items();
+}
+"#,
+        )]);
+        let mut plugin = ApiEndpoints::default();
+        assert_eq!(endpoint_paths(&mut plugin, &host), ["/v1/items"]);
+    }
+
+    #[test]
+    fn changing_a_constant_file_refreshes_endpoints_without_manual_refresh() {
+        let host = host_with(&[
+            (
+                "src/InventoryController.java",
+                r#"
+@RestController
+@RequestMapping(ApiPaths.BASE)
+class InventoryController {
+    @GetMapping("/items")
+    String items() { return null; }
+}
+"#,
+            ),
+            ("src/ApiPaths.java", "class ApiPaths { static final String BASE = \"/v1\"; }"),
+        ]);
+        let mut plugin = ApiEndpoints::default();
+        assert_eq!(endpoint_paths(&mut plugin, &host), ["/v1/items"]);
+
+        // Saving only the constant file must refresh the controller that used
+        // it; no manual refresh command is issued.
+        host.add_file("src/ApiPaths.java", "class ApiPaths { static final String BASE = \"/v2\"; }");
+        plugin.handle_events(
+            &[Event::FilesChanged(FilesChanged {
+                project: Some("/project".into()),
+                generation: None,
+                created: Vec::new(),
+                modified: vec!["/project/src/ApiPaths.java".into()],
+                removed: Vec::new(),
+            })],
+            &host.invocation(),
+        );
+
+        assert_eq!(endpoint_paths(&mut plugin, &host), ["/v2/items"]);
     }
 
     #[test]
